@@ -37,7 +37,9 @@ VIDEO_TYPE = "video/mp4"
 # What "open in another app" opens itself. Anything else may be a program planted on a copy (a .desktop,
 # .command or .bat file runs when opened), so only its folder is shown.
 OPENABLE = frozenset(IMAGE_TYPES) | VIDEO_EXTS
-ACTIONS = {"/api/trash": "trash", "/api/restore": "restore", "/api/delete": "delete", "/api/favorite": "favorite"}
+ACTIONS = {"/api/trash": "trash", "/api/restore": "restore", "/api/delete": "delete", "/api/favorite": "favorite",
+           "/api/hide": "hide", "/api/unhide": "unhide"}
+IN_PLACE = ("favorite", "hide", "unhide")  # actions that move no file
 TRASH_REASON = "Deleted in Photos"
 MAX_BODY = 8 << 20
 
@@ -121,6 +123,10 @@ class Viewer:
                 return events.new_event(self.lib, "restore", item=item_id)
             case "delete" if item and item.status == "trashed":
                 return events.new_event(self.lib, "purge", item=item_id)
+            case "hide" if item and not item.hidden:
+                return events.new_event(self.lib, "hide", item=item_id)
+            case "unhide" if item and item.hidden:
+                return events.new_event(self.lib, "unhide", item=item_id)
             case "favorite" if item and item.favorite != value:
                 return events.new_event(self.lib, "favorite" if value else "unfavorite", item=item_id)
         return None
@@ -142,7 +148,7 @@ class Viewer:
                 self.sizes = sizes
             # Favorites move nothing, and scanning every file is most of a write's time. Every other action
             # lays the files out even when it logs nothing new: a retry then finishes a move that failed.
-            if action != "favorite":
+            if action not in IN_PLACE:
                 failed = apply_layout(self.lib, plan_layout(self.lib, self.state, scan(self.lib)))
                 if failed:  # shown in the page; the next request retries the move
                     path, reason = failed[0]
@@ -367,9 +373,11 @@ class Handler(BaseHTTPRequestHandler):
         if not unlocked and any(self.server.viewer.is_hidden(i) for i in ids):
             return self.send_json({"error": "not found"}, 404)
         res = self.server.viewer.write(action, ids, value)
-        if not unlocked:  # a move can touch a hidden item's row; locked, neither its row nor its id is sent
+        if not unlocked:
+            # Locked, no hidden row is sent, and no hidden id beyond the ones this request just hid.
+            just_hidden = {r["id"] for r in res["items"] if r["hi"]} & set(ids)
             res["items"] = [r for r in res["items"] if not r["hi"]]
-            res["gone"] = [i for i in res["gone"] if not self.server.viewer.is_hidden(i)]
+            res["gone"] = [i for i in res["gone"] if not self.server.viewer.is_hidden(i)] + sorted(just_hidden)
         self.send_json(res)
 
     def hidden_lock(self, path: str, body: dict) -> None:

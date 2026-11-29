@@ -311,7 +311,7 @@ function renderSelbar() {
   const items = [...S.sel].map(id => S.byId.get(id)).filter(Boolean);
   const size = items.reduce((s, it) => s + it.s, 0);
   const inTrash = items.every(it => it.tr);
-  const allFav = items.every(it => it.f);
+  const allFav = items.every(it => it.f), allHidden = items.every(it => it.hi);
   bar.hidden = false;
   const btn = (ico, title, onclick, cls = '') => h('button', { class: `iconbtn ${cls}`, title, 'aria-label': title, onclick }, icon(ico));
   put(bar,
@@ -319,6 +319,7 @@ function renderSelbar() {
     h('span', { class: 'what' }, `${nf.format(items.length)} · ${fmtSize(size)}`),
     btn('checkall', 'Select all (Ctrl+A)', selectAll),
     inTrash ? null : btn('star', allFav ? 'Unfavorite' : 'Favorite', () => act('favorite', [...S.sel], { value: !allFav }), allFav ? 'faved' : ''),
+    inTrash ? null : btn('eyeoff', allHidden ? 'Unhide' : 'Hide', () => act(allHidden ? 'unhide' : 'hide', [...S.sel])),
     inTrash ? btn('restore', 'Restore', () => act('restore', [...S.sel])) : null,
     inTrash ? btn('trash', 'Delete forever', () => deleteForever([...S.sel]), 'danger')
             : btn('trash', 'Move to trash (Delete)', () => act('trash', [...S.sel]), 'danger'));
@@ -477,6 +478,8 @@ async function act(kind, ids, extra = {}, quiet) {
     if (kind === 'trash') toast(`${n}Moved to trash`, () => act('restore', ids, {}, true));
     if (kind === 'restore') toast(`${n}Restored`, () => act('trash', ids, {}, true));
     if (kind === 'delete') toast(`${n}Deleted`);
+    if (kind === 'hide') toast(`${n}Hidden${S.hidden.pin ? '' : ' · open Hidden to set its PIN'}`);
+    if (kind === 'unhide') toast(`${n}Unhidden`);
   } catch (err) {
     toast(`Could not ${kind}: ${err.message}`);
   }
@@ -630,6 +633,7 @@ function renderViewer() {
       h('button', { class: 'iconbtn', title: 'Close (Esc)', onclick: closeViewer }, icon('close')),
       h('div', { class: 'title' }, fmtDate(it.t, true), h('small', {}, [it.n, fmtSize(it.s), dims(it)].filter(Boolean).join(' · '))),
       it.tr ? null : favBtn,
+      it.tr ? null : h('button', { class: 'iconbtn', title: it.hi ? 'Unhide' : 'Hide', onclick: () => act(it.hi ? 'unhide' : 'hide', [it.id]) }, icon('eyeoff')),
       h('button', { class: `iconbtn${S.info ? ' active' : ''}`, title: 'Info (I)', onclick: () => { S.info = !S.info; store.set('info', S.info); renderViewer(); } }, icon('info')),
       h('a', { class: 'iconbtn', title: 'Download original', href: `/o/${it.id}`, download: it.n }, icon('download')),
       h('button', { class: 'iconbtn', title: 'Open in another app', onclick: () => api('/api/open', { id: it.id }).catch(err => toast(err.message)) }, icon('external')),

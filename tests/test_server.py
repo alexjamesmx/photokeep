@@ -494,3 +494,20 @@ def test_cli_pin_refuses_two_different_pins(lib, monkeypatch):
     answers = iter(["9753", "9754"])
     monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
     assert main(["pin", str(lib.root)]) == 1 and fold(read_all(lib)).pin is None
+
+
+def test_hiding_while_locked_takes_the_item_out_of_sight(served):
+    lib, client, item = served
+    res = client.post("/api/hide", ids=[item])
+    assert last_event(lib)["op"] == "hide" and res == {"items": [], "gone": [item]}
+    assert client.get("/api/items")["items"] == []
+    assert client.send("/api/unhide", json.dumps({"ids": [item]}))[0] == 404  # unhiding needs the PIN
+
+
+def test_unhide_once_unlocked(served):
+    lib, client, item = served
+    client.post("/api/hide", ids=[item])
+    cookie = unlock_cookie(client, "/api/pin", pin="2468")
+    status, _, data = with_cookie(client, cookie, "POST", "/api/unhide", {"ids": [item]})
+    assert status == 200 and json.loads(data)["items"][0]["hi"] == 0 and last_event(lib)["op"] == "unhide"
+    assert [i["id"] for i in client.get("/api/items")["items"]] == [item]  # visible again, even locked
