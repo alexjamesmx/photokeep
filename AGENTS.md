@@ -37,7 +37,7 @@ Run as `uv run photokeep ...`, or `python3 -m photokeep ...` with `PYTHONPATH=ap
 - `photokeep verify <copy> [--sample N]` rehashes a copy's files against the log. Exit 2 when something is missing, corrupt or untracked.
 - `photokeep repair <copy> --from <copy> [--dry-run]` restores missing and corrupt files from another copy's verified bytes. A corrupt file moves to `quarantine/` only once its replacement is ready. Exit 2 when some stay bad.
 - `photokeep cache refresh <copy> [--no-render]` rebuilds the viewer index and renders missing thumbnails. Cache is always rebuildable.
-- `photokeep serve <copy> [--port N] [--no-browser]` runs the viewer until Ctrl+C. It records trash, restore, delete, favorite, hide and unhide as events. Hidden items reach only a browser unlocked with the PIN.
+- `photokeep serve <copy> [--port N] [--no-browser]` runs the viewer until Ctrl+C. It records trash, restore, delete, favorite, hide, unhide and album add, remove, rename and delete as events. Hidden items reach only a browser unlocked with the PIN.
 - `photokeep pin <copy>` sets the PIN that unlocks the viewer's Hidden album (asks twice, logs only a salted hash). It is also the way back from a forgotten PIN.
 - `photokeep app install <copy>` puts the running Photokeep in the copy's `app/` and refreshes its launchers. Sync then carries it to copies with an older app (see update-app).
 - `photokeep import <takeout|folder> <source>... --into <copy> [--dry-run]` adds photos from Google Takeout (every part: `.zip` files, or extracted folders holding `Takeout/Google Photos/`) or from plain folders. Needs `exiftool`, and free space on the copy's disk about the source's size plus 1 GiB, as it stages every file first (a dry run too). Progress goes to stderr, the counts to stdout. It skips what the library deleted and what it already holds, and re-running finishes a cut-off import. Exit 2 when `problems` is non-empty (files that need the owner's look). A folder import files photos by their EXIF date, else by the file's modified date, and keeps no provider metadata; use it for plain folders only, with the same dry run and `verify` as in [import-takeout](docs/runbooks/import-takeout.md).
@@ -76,7 +76,9 @@ Module map (`photokeep/`):
 - `cache.py`: viewer index `cache/index.sqlite` and thumbnails.
 - `media.py`: thumbnails, HEIC previews, similar-photo grouping.
 - `metadata.py`: display metadata from EXIF and provider data, never written back.
-- `server.py`: local viewer, JSON API, write path to the log.
+- `server.py`: local viewer HTTP: JSON API, media, the Hidden lock's cookies.
+- `viewer.py`: what the viewer shows (folded log, paths, index) and its write path to the log.
+- `pinlock.py`: the Hidden PIN (salted scrypt hash) and unlocked browser sessions.
 - `appcopy.py`: the `app/` copy and launchers in every copy.
 - `locks.py`: advisory file locks.
 - `importer.py`: `run()`, the shared import pipeline; re-exports `Candidate`, `SourceFile`, `ImportFailed`.
@@ -92,6 +94,6 @@ Module map (`photokeep/`):
 
 ## Extending
 
-- **An event op.** Add its required string fields to `_FIELDS` in `events.py`, its fold rule to `State.apply` in `state.py`, a row in the op table of `docs/library-format.md`, and tests. Older readers keep unknown ops and ignore them, so the format stays compatible. If the viewer writes it, add it to `ACTIONS` and `Viewer._change` in `server.py`.
+- **An event op.** Add its required string fields to `_FIELDS` in `events.py`, its fold rule to `State.apply` in `state.py`, a row in the op table of `docs/library-format.md`, and tests. Older readers keep unknown ops and ignore them, so the format stays compatible. If the viewer writes it, add its route to `ACTIONS` in `server.py` and its event to `Viewer._change` in `viewer.py`.
 - **An importer adapter.** Add `adapters/<name>.py` with `list(sources: Sequence[Path]) -> (list[Candidate], list[SourceFile])` and register it in `ADAPTERS` in `cli.py`; the name is lower-case letters and digits. A `Candidate` (from `importer`) is one media file: `source_path` (relative, unique, `/`-separated, never `..`), `read` (opens the bytes, streamed), `size`, `mtime` (UTC ISO or None), `name` (the name the item keeps), `provider` (a `metadata.provider_record`, `{}` for none), and optionally `albums`, `trashed`, `favorite`, `live_of` (the photo's source path, for a Live clip), `edit_of` (the original's source path) and `note` (a reason the owner should look, listed in `problems`). A `SourceFile` is a provider file kept verbatim under `sources/<import-id>/`. List every file; never read a whole media file into memory. Call `importer.run(lib, name, candidates, source_files, dry_run, now, progress, roots=<source paths>)`: it hashes, reads EXIF, skips what the library deleted, records other sources of bytes it holds, writes the manifest, files and `import` events, and refuses a source that overlaps the copy. If the provider's files carry display metadata, put a reader `read(source_dir) -> {source_path: record}` in `providers/<name>.py` that builds records with the same code the adapter used, and register it in `PROVIDERS` in `cache.py`. Test with generated files, never real photos.
 - **A UI view.** Add it in `photokeep/ui/` (the page loads `/api/items`; writes are POSTs to the `ACTIONS` routes with the page token). Keep the viewer read-only except through events.

@@ -3,7 +3,6 @@ import re
 import shutil
 from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
 from typing import NamedTuple
 
 from photokeep import appcopy, events, fsops, sync_sources

@@ -61,7 +61,7 @@ Files go first and the log last, so an interrupted import is finished by running
 
 ## Viewer write path
 
-`photokeep serve` listens on 127.0.0.1 only. A change (trash, restore, delete forever, favorite, hide, unhide) is a POST with a per-run token. The server, under the copy's lock:
+`photokeep serve` listens on 127.0.0.1 only. A change (trash, restore, delete forever, favorite, hide, unhide, album add, remove, rename, delete) is a POST with a per-run token. The server, under the copy's lock:
 
 1. folds the current logs,
 2. appends the event to this copy's log,

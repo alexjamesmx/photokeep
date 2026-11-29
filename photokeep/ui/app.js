@@ -37,6 +37,9 @@ const ICONS = {
   album: '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 3.5v17M11.5 8h5M11.5 11.5h5"/>',
   memory: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
   eyeoff: '<path d="M3 3l18 18M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.5 4.2 9.5 6-.5.9-1.6 2.4-3.1 3.7M6.6 7.7C4.6 9 3.2 10.9 2.5 12c1 1.8 4.5 6 9.5 6 1.6 0 3-.4 4.3-1.1"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  minus: '<path d="M5 12h14"/>',
+  edit: '<path d="M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.5L18 7M9 7V4.5h6V7"/>',
   chart: '<path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/>',
@@ -150,8 +153,9 @@ const VIEWS = {
   stats: { label: 'Storage & stats', icon: 'chart', sec: 'More', special: true },
 };
 function viewDef(id) {
-  if (id.startsWith('album:')) { const n = id.slice(6); return { label: n, icon: 'album', f: it => !it.tr && it.al.includes(n) }; }
-  if (id.startsWith('mem:')) { const n = id.slice(4); return { label: n, icon: 'memory', f: it => !it.tr && it.me.includes(n) }; }
+  // Hidden photos stay out of albums and memories, as in the phone apps.
+  if (id.startsWith('album:')) { const n = id.slice(6); return { label: n, icon: 'album', album: n, f: it => visible(it) && it.al.includes(n) }; }
+  if (id.startsWith('mem:')) { const n = id.slice(4); return { label: n, icon: 'memory', f: it => visible(it) && it.me.includes(n) }; }
   return VIEWS[id] || VIEWS.all;
 }
 
@@ -225,7 +229,7 @@ function renderNav() {
   }
   const lists = (key, label, prefix, field, ico) => {
     const counts = new Map();
-    for (const it of S.items) if (!it.tr) for (const a of it[field]) counts.set(a, (counts.get(a) || 0) + 1);
+    for (const it of S.items) if (visible(it)) for (const a of it[field]) counts.set(a, (counts.get(a) || 0) + 1);
     if (!counts.size) return;
     const open = !S.collapsed[key];
     nav.append(h('div', { class: 'navsec' }, label, h('button', { onclick: () => { S.collapsed[key] = open; store.set('collapsed', S.collapsed); renderNav(); } }, open ? 'Hide' : `Show ${counts.size}`)));
@@ -294,6 +298,10 @@ function renderHead() {
     const size = fmtSize(extra.reduce((s, it) => s + it.s, 0));
     ctl.append(h('button', { class: 'btn primary', title: `Keep the best of every group, trash ${nf.format(extra.length)} (${size})`, onclick: () => keepBest(extra) }, icon('check'), `Keep best · ${size}`));
   }
+  if (v.album) {
+    ctl.append(h('button', { class: 'iconbtn', title: 'Rename album', 'aria-label': 'Rename album', onclick: () => renameAlbum(v.album) }, icon('edit')),
+      h('button', { class: 'iconbtn danger', title: 'Delete album (photos stay)', 'aria-label': 'Delete album', onclick: () => deleteAlbum(v.album) }, icon('trash')));
+  }
   if (S.view === 'hidden') {
     ctl.append(h('button', { class: 'iconbtn', title: 'Change PIN', 'aria-label': 'Change PIN', onclick: () => pinBox(true) }, icon('lock')));
   }
@@ -320,6 +328,8 @@ function renderSelbar() {
     btn('checkall', 'Select all (Ctrl+A)', selectAll),
     inTrash ? null : btn('star', allFav ? 'Unfavorite' : 'Favorite', () => act('favorite', [...S.sel], { value: !allFav }), allFav ? 'faved' : ''),
     inTrash ? null : btn('eyeoff', allHidden ? 'Unhide' : 'Hide', () => act(allHidden ? 'unhide' : 'hide', [...S.sel])),
+    inTrash ? null : btn('plus', 'Add to album', () => albumBox([...S.sel])),
+    viewDef(S.view).album ? btn('minus', 'Remove from album', () => act('album/remove', [...S.sel], { album: viewDef(S.view).album })) : null,
     inTrash ? btn('restore', 'Restore', () => act('restore', [...S.sel])) : null,
     inTrash ? btn('trash', 'Delete forever', () => deleteForever([...S.sel]), 'danger')
             : btn('trash', 'Move to trash (Delete)', () => act('trash', [...S.sel]), 'danger'));
@@ -480,6 +490,8 @@ async function act(kind, ids, extra = {}, quiet) {
     if (kind === 'delete') toast(`${n}Deleted`);
     if (kind === 'hide') toast(`${n}Hidden${S.hidden.pin ? '' : ' · open Hidden to set its PIN'}`);
     if (kind === 'unhide') toast(`${n}Unhidden`);
+    if (kind === 'album/add') toast(`${n}Added to ${extra.album}`, () => act('album/remove', ids, extra, true));
+    if (kind === 'album/remove') toast(`${n}Removed from ${extra.album}`, () => act('album/add', ids, extra, true));
   } catch (err) {
     toast(`Could not ${kind}: ${err.message}`);
   }
@@ -553,6 +565,56 @@ function pinBox(change) {
     (cur || pin).focus();
   });
 }
+// A small dialog with one text field; resolves to the trimmed text, or null when cancelled.
+function nameBox(title, text, value, ok, suggestions = []) {
+  return new Promise(resolve => {
+    const d = $('#dialog');
+    const input = h('input', { type: 'text', value, placeholder: 'Album name', 'aria-label': 'Album name', maxlength: 200 });
+    const list = h('div', { class: 'picks' });
+    const done = v => { d.hidden = true; document.removeEventListener('keydown', onKey, true); resolve(v); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); done(null); } };
+    const fill = () => {
+      const q = input.value.trim().toLowerCase();
+      list.replaceChildren(...suggestions.filter(s => s.toLowerCase().includes(q)).slice(0, 8)
+        .map(s => h('button', { type: 'button', class: 'pick', onclick: () => done(s) }, icon('album', 18), s)));
+    };
+    input.addEventListener('input', fill);
+    fill();
+    d.replaceChildren(h('form', { class: 'box', role: 'dialog', 'aria-modal': 'true',
+      onsubmit: e => { e.preventDefault(); if (input.value.trim()) done(input.value.trim()); } },
+      h('h2', {}, title), text ? h('p', {}, text) : null, input, list,
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn ghost', onclick: () => done(null) }, 'Cancel'),
+        h('button', { type: 'submit', class: 'btn primary' }, ok))));
+    d.hidden = false;
+    document.addEventListener('keydown', onKey, true);
+    input.focus();
+    input.select();
+  });
+}
+function albumNames() {
+  return [...new Set(S.items.filter(visible).flatMap(it => it.al))].sort((a, b) => a.localeCompare(b));
+}
+async function albumBox(ids) {
+  const name = await nameBox('Add to album', 'Pick an album or type a new name.', '', 'Add', albumNames());
+  if (name) act('album/add', ids, { album: name });
+}
+async function renameAlbum(name) {
+  const to = await nameBox('Rename album', null, name, 'Rename');
+  if (!to || to === name) return;
+  try {
+    applyChanges(await api('/api/album/rename', { album: name, to }));
+    go('album:' + to);
+  } catch (err) { toast(`Could not rename: ${err.message}`); }
+}
+async function deleteAlbum(name) {
+  if (!await confirmBox(`Delete “${name}”?`, 'The album goes; its photos stay in your library.', 'Delete album', true)) return;
+  try {
+    applyChanges(await api('/api/album/delete', { album: name }));
+    go('all');
+    toast(`Deleted album ${name}`);
+  } catch (err) { toast(`Could not delete: ${err.message}`); }
+}
+
 // Locks Hidden again; whoever looks at the screen next sees no hidden photo, even one already loaded.
 function lockHidden() {
   clearTimeout(S.idle);
@@ -634,6 +696,7 @@ function renderViewer() {
       h('div', { class: 'title' }, fmtDate(it.t, true), h('small', {}, [it.n, fmtSize(it.s), dims(it)].filter(Boolean).join(' · '))),
       it.tr ? null : favBtn,
       it.tr ? null : h('button', { class: 'iconbtn', title: it.hi ? 'Unhide' : 'Hide', onclick: () => act(it.hi ? 'unhide' : 'hide', [it.id]) }, icon('eyeoff')),
+      it.tr ? null : h('button', { class: 'iconbtn', title: 'Add to album', onclick: () => albumBox([it.id]) }, icon('plus')),
       h('button', { class: `iconbtn${S.info ? ' active' : ''}`, title: 'Info (I)', onclick: () => { S.info = !S.info; store.set('info', S.info); renderViewer(); } }, icon('info')),
       h('a', { class: 'iconbtn', title: 'Download original', href: `/o/${it.id}`, download: it.n }, icon('download')),
       h('button', { class: 'iconbtn', title: 'Open in another app', onclick: () => api('/api/open', { id: it.id }).catch(err => toast(err.message)) }, icon('external')),

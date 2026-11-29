@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from photokeep import server
+from photokeep import server, viewer
 from photokeep.cache import Cache
 from photokeep.cli import main
 from photokeep.events import append, new_event, read_all
@@ -127,7 +127,7 @@ def test_favorite_moves_no_files(served, monkeypatch):
     def no_scan(lib):
         raise AssertionError("a favorite scanned the files")
 
-    monkeypatch.setattr(server, "scan", no_scan)
+    monkeypatch.setattr(viewer, "scan", no_scan)
     assert by_id(client.post("/api/favorite", ids=[item], value=True), item)["f"] == 1
 
 
@@ -137,7 +137,7 @@ def test_failed_move_is_finished_by_a_retry(served, monkeypatch):
     def unplugged(lib, plan):
         raise OSError("device disappeared")
 
-    monkeypatch.setattr(server, "apply_layout", unplugged)
+    monkeypatch.setattr(viewer, "apply_layout", unplugged)
     status, _, data = client.send("/api/trash", json.dumps({"ids": [item]}))
     assert status == 500 and "device disappeared" in json.loads(data)["error"]
     assert last_event(lib)["op"] == "trash" and by_id(client.get("/api/items"), item)["tr"] == 1
@@ -511,3 +511,39 @@ def test_unhide_once_unlocked(served):
     status, _, data = with_cookie(client, cookie, "POST", "/api/unhide", {"ids": [item]})
     assert status == 200 and json.loads(data)["items"][0]["hi"] == 0 and last_event(lib)["op"] == "unhide"
     assert [i["id"] for i in client.get("/api/items")["items"]] == [item]  # visible again, even locked
+
+
+def albums_of(lib, item: str) -> set:
+    return fold(read_all(lib)).items[item].albums
+
+
+def test_add_to_and_remove_from_an_album(served):
+    lib, client, item = served
+    res = client.post("/api/album/add", ids=[item], album="  Trip ")
+    assert albums_of(lib, item) == {("album", "Trip")} and by_id(res, item)["al"] == ["Trip"]
+    client.post("/api/album/add", ids=[item], album="Trip")  # already there: nothing logged
+    assert [e["op"] for e in read_all(lib)].count("album.add") == 1
+    client.post("/api/album/remove", ids=[item], album="Trip")
+    assert albums_of(lib, item) == set()
+
+
+def test_rename_and_delete_an_album_keep_its_photos(served):
+    lib, client, item = served
+    client.post("/api/album/add", ids=[item], album="Trip")
+    res = client.post("/api/album/rename", album="Trip", to="Mexico 2024")
+    assert albums_of(lib, item) == {("album", "Mexico 2024")} and by_id(res, item)["al"] == ["Mexico 2024"]
+    client.post("/api/album/delete", album="Mexico 2024")
+    assert albums_of(lib, item) == set() and expected_original(lib, item).exists()
+
+
+def test_deleting_an_album_while_locked_never_names_its_hidden_photo(hidden):
+    lib, client, item = hidden
+    append(lib, [new_event(lib, "album.add", item=item, kind="album", album="Trip")])
+    res = client.post("/api/album/delete", album="Trip")
+    assert item not in json.dumps(res) and albums_of(lib, item) == set()
+
+
+@pytest.mark.parametrize("album", ["", "   ", "bad\nname", "x" * 201, 7, None])
+def test_album_names_must_be_short_text(served, album):
+    lib, client, item = served
+    assert client.send("/api/album/add", json.dumps({"ids": [item], "album": album}))[0] == 400
