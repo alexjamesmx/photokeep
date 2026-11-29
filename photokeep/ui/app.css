@@ -230,6 +230,9 @@ select, .btn { border: 1px solid var(--line); background: var(--raise); border-r
 #dialog h2 { margin: 0 0 8px; font-size: 18px; font-weight: 600; }
 #dialog p { margin: 0 0 18px; color: var(--muted); }
 #dialog .row { display: flex; justify-content: flex-end; gap: 8px; }
+#dialog input { display: block; width: 100%; box-sizing: border-box; margin: 0 0 10px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+#dialog .err { color: var(--danger); min-height: 1.2em; margin: 0 0 12px; }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 50; background: #323232;
   color: #fff; border-radius: 8px; padding: 10px 10px 10px 16px; display: flex; align-items: center; gap: 14px;
   box-shadow: var(--shadow); max-width: 92vw; }

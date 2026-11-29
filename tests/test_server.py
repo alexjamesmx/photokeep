@@ -383,3 +383,114 @@ def test_every_answer_forbids_type_sniffing(served):
                          ("POST", "/api/trash")):
         _, headers, _ = client.request(method, path)
         assert headers.get("X-Content-Type-Options") == "nosniff", path
+
+
+@pytest.fixture
+def hidden(served):
+    """The served copy with its item hidden; returns (lib, client, item)."""
+    lib, client, item = served
+    append(lib, [new_event(lib, "hide", item=item)])
+    return lib, client, item
+
+
+def unlock_cookie(client: Client, path: str, **body) -> str:
+    status, headers, data = client.send(path, json.dumps(body))
+    assert status == 200, data
+    return headers["Set-Cookie"].split(";")[0]
+
+
+def with_cookie(client: Client, cookie: str, method: str, path: str, body: dict | None = None):
+    headers = {"Cookie": cookie, "X-Token": client.token, "Content-Type": "application/json"}
+    return client.request(method, path, json.dumps(body) if body is not None else None, headers)
+
+
+MEDIA_KINDS = ("t", "p", "o", "v", "l")
+
+
+def test_hidden_items_and_files_are_not_served_until_unlocked(hidden):
+    lib, client, item = hidden
+    listing = client.get("/api/items")
+    assert listing["items"] == [] and listing["hidden"] == {"pin": False, "unlocked": False}
+    for kind in MEDIA_KINDS:
+        assert client.request("GET", f"/{kind}/{item}")[0] == 404
+    assert client.send("/api/favorite", json.dumps({"ids": [item], "value": True}))[0] == 404
+    assert client.send("/api/open", json.dumps({"id": item}))[0] == 404
+
+
+def test_setting_the_first_pin_logs_only_a_hash_and_unlocks(hidden):
+    lib, client, item = hidden
+    status, headers, _ = client.send("/api/pin", json.dumps({"pin": "2468"}))
+    assert status == 200 and {"HttpOnly", "SameSite=Strict"} <= {a.strip() for a in headers["Set-Cookie"].split(";")}
+    cookie = headers["Set-Cookie"].split(";")[0]
+    pin_event = last_event(lib)
+    assert pin_event["op"] == "pin" and "2468" not in json.dumps(pin_event)
+    status, _, data = with_cookie(client, cookie, "GET", "/api/items")
+    assert status == 200 and [i["id"] for i in json.loads(data)["items"]] == [item]
+    for kind in ("o", "p"):  # p falls back to the original when there is no preview
+        status, headers, _ = with_cookie(client, cookie, "GET", f"/{kind}/{item}")
+        assert status == 200 and headers["Cache-Control"] == "no-store"
+
+
+def test_wrong_pin_is_refused_and_changing_needs_the_current_one(hidden):
+    lib, client, item = hidden
+    unlock_cookie(client, "/api/pin", pin="2468")
+    assert client.send("/api/unlock", json.dumps({"pin": "0000"}))[0] == 403
+    assert client.send("/api/pin", json.dumps({"pin": "1111"}))[0] == 403  # no current PIN
+    assert client.send("/api/pin", json.dumps({"pin": "1111", "current": "0000"}))[0] == 403
+    unlock_cookie(client, "/api/pin", pin="1111", current="2468")
+    assert client.send("/api/unlock", json.dumps({"pin": "2468"}))[0] == 403
+    unlock_cookie(client, "/api/unlock", pin="1111")
+
+
+def test_too_many_wrong_pins_pause_tries(hidden):
+    lib, client, item = hidden
+    unlock_cookie(client, "/api/pin", pin="2468")
+    for _ in range(5):
+        assert client.send("/api/unlock", json.dumps({"pin": "0000"}))[0] == 403
+    status, _, data = client.send("/api/unlock", json.dumps({"pin": "2468"}))  # even the right one, for now
+    assert status == 429 and b"try again" in data
+
+
+def test_lock_and_idle_end_the_unlock(hidden, monkeypatch):
+    lib, client, item = hidden
+    cookie = unlock_cookie(client, "/api/pin", pin="2468")
+    assert with_cookie(client, cookie, "POST", "/api/lock", {})[0] == 200
+    assert json.loads(with_cookie(client, cookie, "GET", "/api/items")[2])["items"] == []
+    cookie = unlock_cookie(client, "/api/unlock", pin="2468")
+    now = server.pinlock.time.monotonic()
+    monkeypatch.setattr(server.pinlock.time, "monotonic", lambda: now + server.pinlock.IDLE + 1)
+    assert json.loads(with_cookie(client, cookie, "GET", "/api/items")[2])["items"] == []
+
+
+def test_the_latest_pin_event_is_the_pin(hidden):
+    lib, client, item = hidden
+    unlock_cookie(client, "/api/pin", pin="2468")
+    unlock_cookie(client, "/api/pin", pin="1111", current="2468")
+    assert server.pinlock.matches("1111", fold(read_all(lib)).pin)
+
+
+def test_unlock_survives_another_sites_malformed_cookie(hidden):
+    lib, client, item = hidden
+    cookie = unlock_cookie(client, "/api/pin", pin="2468")
+    status, _, data = with_cookie(client, f'other="unterminated; bad name=1; {cookie}', "GET", "/api/items")
+    assert status == 200 and [i["id"] for i in json.loads(data)["items"]] == [item]
+
+
+def test_a_locked_write_never_names_a_hidden_item(hidden, jpeg):
+    lib, client, item = hidden
+    other = add_item(lib, jpeg[:-2] + b"\xff\xd9\x00\xd9")  # a second, visible item
+    res = client.post("/api/trash", ids=[other])
+    assert item not in json.dumps(res)
+
+
+def test_cli_pin_sets_a_new_pin(lib, monkeypatch, capsys):
+    answers = iter(["9753", "9753"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
+    assert main(["pin", str(lib.root)]) == 0
+    assert server.pinlock.matches("9753", fold(read_all(lib)).pin)
+
+
+def test_cli_pin_refuses_two_different_pins(lib, monkeypatch):
+    answers = iter(["9753", "9754"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(answers))
+    assert main(["pin", str(lib.root)]) == 1 and fold(read_all(lib)).pin is None

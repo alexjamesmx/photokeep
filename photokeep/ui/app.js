@@ -37,6 +37,7 @@ const ICONS = {
   album: '<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 3.5v17M11.5 8h5M11.5 11.5h5"/>',
   memory: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/>',
   eyeoff: '<path d="M3 3l18 18M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.5 4.2 9.5 6-.5.9-1.6 2.4-3.1 3.7M6.6 7.7C4.6 9 3.2 10.9 2.5 12c1 1.8 4.5 6 9.5 6 1.6 0 3-.4 4.3-1.1"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   trash: '<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12.5A2 2 0 0 0 9 21h6a2 2 0 0 0 2-1.5L18 7M9 7V4.5h6V7"/>',
   chart: '<path d="M4 20h16M7 16v-5M12 16V6M17 16v-8"/>',
   search: '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3"/>',
@@ -106,10 +107,11 @@ const playable = codec => !(codec === 'hvc1' || codec === 'hev1') || CAN_HEVC;
 const store = { get(k, d) { try { const v = localStorage.getItem('photos.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
                 set(k, v) { try { localStorage.setItem('photos.' + k, JSON.stringify(v)); } catch { /* private mode */ } } };
 const ZOOM = [96, 128, 168, 224, 300];
+const HIDDEN_IDLE_MS = 4.5 * 60 * 1000;  // the server forgets an unlock after 5 idle minutes
 const S = {
   items: [], byId: new Map(), groups: new Map(), list: [], view: 'all', q: '', type: 'all', year: 'all', sort: null,
   zoom: store.get('zoom', 2), sel: new Set(), anchor: null, viewer: null, info: store.get('info', false),
-  pct: { blur: 5, noise: 3 }, thr: { dark: 38, mp: 1 }, root: '', collapsed: store.get('collapsed', { albums: false, memories: true }),
+  pct: { blur: 5, noise: 3 }, thr: { dark: 38, mp: 1 }, root: '', hidden: { pin: false, unlocked: false }, idle: null, collapsed: store.get('collapsed', { albums: false, memories: true }),
 };
 
 const SORTS = {
@@ -154,6 +156,13 @@ function viewDef(id) {
 }
 
 /* Data */
+async function loadItems() {
+  const j = await fetch('/api/items').then(r => r.json());
+  S.root = j.root;
+  S.hidden = j.hidden;
+  S.items = j.items.map(prep);
+  reindex();
+}
 async function api(path, body) {
   const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN }, body: JSON.stringify(body) });
   const j = await r.json().catch(() => ({}));
@@ -210,8 +219,9 @@ function renderNav() {
   let sec = null;
   for (const [id, v] of Object.entries(VIEWS)) {
     if (v.sec !== sec) { sec = v.sec; nav.append(h('div', { class: 'navsec' }, sec)); }
-    const n = v.special ? null : count(v.f);
-    nav.append(navBtn(id, v.label, v.icon, n));
+    const locked = id === 'hidden' && !S.hidden.unlocked;  // the server sends no hidden item until unlocked
+    const n = v.special || locked ? null : count(v.f);
+    nav.append(navBtn(id, v.label, locked ? 'lock' : v.icon, n));
   }
   const lists = (key, label, prefix, field, ico) => {
     const counts = new Map();
@@ -237,8 +247,11 @@ function navBtn(id, label, ico, n, sub) {
   return h('button', { class: `nav${sub ? ' sub' : ''}${S.view === id ? ' on' : ''}`, title: label, onclick: () => go(id) },
     icon(ico, sub ? 18 : 20), h('span', { class: 'lbl' }, label), n == null ? null : h('span', { class: 'cnt' }, nf.format(n)));
 }
-function go(id) {
-  S.view = id; S.sort = null; S.year = 'all'; S.sel.clear(); S.anchor = null;
+async function go(id) {
+  if (id === 'hidden' && !S.hidden.unlocked && !(await pinBox(false))) return;
+  const leaving = S.view === 'hidden' && id !== 'hidden';
+  S.view = id;
+  if (leaving) lockHidden(); S.sort = null; S.year = 'all'; S.sel.clear(); S.anchor = null;
   $('#scroller').scrollTop = 0;
   render();
 }
@@ -280,6 +293,9 @@ function renderHead() {
     const extra = S.list.filter(it => !it.b);
     const size = fmtSize(extra.reduce((s, it) => s + it.s, 0));
     ctl.append(h('button', { class: 'btn primary', title: `Keep the best of every group, trash ${nf.format(extra.length)} (${size})`, onclick: () => keepBest(extra) }, icon('check'), `Keep best · ${size}`));
+  }
+  if (S.view === 'hidden') {
+    ctl.append(h('button', { class: 'iconbtn', title: 'Change PIN', 'aria-label': 'Change PIN', onclick: () => pinBox(true) }, icon('lock')));
   }
   if (S.view === 'trash' && S.list.length) {
     ctl.append(h('button', { class: 'iconbtn', title: 'Restore all', 'aria-label': 'Restore all', onclick: () => act('restore', S.list.map(i => i.id)) }, icon('restore')),
@@ -500,6 +516,59 @@ function confirmBox(title, text, ok, danger) {
   });
 }
 
+// Asks for the Hidden PIN (or a new one) and unlocks; resolves true once hidden items are loaded.
+function pinBox(change) {
+  const fresh = change || !S.hidden.pin;
+  return new Promise(resolve => {
+    const d = $('#dialog');
+    const field = (label, auto) => h('input', { type: 'password', autocomplete: auto, placeholder: label, 'aria-label': label });
+    const cur = change ? field('Current PIN', 'current-password') : null;
+    const pin = field(fresh ? 'New PIN' : 'PIN', fresh ? 'new-password' : 'current-password');
+    const again = fresh ? field('New PIN again', 'new-password') : null;
+    const err = h('p', { class: 'err', role: 'alert' });
+    const done = v => { d.hidden = true; document.removeEventListener('keydown', onKey, true); resolve(v); };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); done(false); } };
+    const submit = async e => {
+      e.preventDefault();
+      if (again && pin.value !== again.value) { err.textContent = 'The two PINs differ.'; return; }
+      try {
+        await api(fresh ? '/api/pin' : '/api/unlock', change ? { pin: pin.value, current: cur.value } : { pin: pin.value });
+        await loadItems();
+        touchHidden();
+        render();
+        done(true);
+      } catch (x) { err.textContent = x.message; (cur || pin).select(); }
+    };
+    const title = change ? 'Change the Hidden PIN' : fresh ? 'Set a PIN for Hidden' : 'Hidden is locked';
+    const text = fresh ? 'At least 4 characters. If you forget it, run: photokeep pin <copy>' : 'Enter your PIN.';
+    d.replaceChildren(h('form', { class: 'box', role: 'dialog', 'aria-modal': 'true', onsubmit: submit },
+      h('h2', {}, title), h('p', {}, text), cur, pin, again, err,
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'btn ghost', onclick: () => done(false) }, 'Cancel'),
+        h('button', { type: 'submit', class: 'btn primary' }, change ? 'Change' : fresh ? 'Set PIN' : 'Unlock'))));
+    d.hidden = false;
+    document.addEventListener('keydown', onKey, true);
+    (cur || pin).focus();
+  });
+}
+// Locks Hidden again; whoever looks at the screen next sees no hidden photo, even one already loaded.
+function lockHidden() {
+  clearTimeout(S.idle);
+  if (!S.hidden.unlocked) return;
+  S.hidden.unlocked = false;
+  fetch('/api/lock', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN }, body: '{}' });
+  S.items = S.items.filter(it => !it.hi);
+  for (const id of [...S.sel]) if (!S.items.some(it => it.id === id)) S.sel.delete(id);
+  reindex();
+  if (S.viewer) closeViewer();
+  if (S.view === 'hidden') S.view = 'all';
+  render();
+}
+// Restarts the idle clock while Hidden is open; it locks a little before the server would.
+function touchHidden() {
+  clearTimeout(S.idle);
+  if (S.hidden.unlocked) S.idle = setTimeout(lockHidden, HIDDEN_IDLE_MS);
+}
+
 /* Viewer */
 function openViewer(i) { S.viewer = { i }; renderViewer(); }
 function closeViewer() {
@@ -692,11 +761,10 @@ function init() {
   let rt = null;
   addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (!S.viewer) render(true); }, 200); });
   TL = createTimeline($('#scroller'), $('#rail'));
-  fetch('/api/items').then(r => r.json()).then(j => {
-    S.root = j.root;
-    S.items = j.items.map(prep);
-    reindex();
-    render();
-  }).catch(err => { $('#content').replaceChildren(h('div', { class: 'empty' }, `Could not load the library: ${err.message}`)); });
+  addEventListener('pagehide', lockHidden);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) lockHidden(); });
+  for (const ev of ['pointerdown', 'keydown', 'wheel']) addEventListener(ev, touchHidden, { passive: true });
+  addEventListener('pageshow', e => { if (e.persisted) loadItems().then(render); });  // back/forward cache
+  loadItems().then(render).catch(err => { $('#content').replaceChildren(h('div', { class: 'empty' }, `Could not load the library: ${err.message}`)); });
 }
 init();

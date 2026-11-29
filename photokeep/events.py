@@ -20,6 +20,7 @@ _FIELDS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(("favorite", "unfavorite", "hide", "unhide", "trash", "restore", "purge", "readmit"), ("item",)),
     **dict.fromkeys(("album.add", "album.remove"), ("item", "kind", "album")),
     "album.rename": ("kind", "album", "to"),
+    "pin": ("salt", "hash", "kdf"),  # the Hidden album's PIN: a salted hash, never the PIN
 }
 OPS = frozenset(_FIELDS)
 _KEYS = ("ts", "copy", "id", "op")  # every reader sorts and folds by these

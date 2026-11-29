@@ -53,6 +53,7 @@ Common keys: `v` (1), `id` (uuid4 hex), `ts` (UTC, as above), `copy` (author's c
 | `purge` | `item`, optional `name` |
 | `album.add`, `album.remove` | `item`, `album`, `kind` (`album` or `memory`) |
 | `album.rename` | `album`, `to`, `kind` |
+| `pin` | `salt`, `hash`, `kdf`: the Hidden album's PIN as a salted scrypt hash (`kdf` is `scrypt:16384:8:1`); the latest one counts |
 
 ### Fold rules
 

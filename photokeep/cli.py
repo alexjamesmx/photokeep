@@ -1,4 +1,5 @@
 import argparse
+import getpass
 import json
 import os
 import sqlite3
@@ -8,7 +9,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from photokeep import __version__, appcopy, importer, media, migrate_v0, server, status, sync, verify, zipscan
+from photokeep import (__version__, appcopy, events, importer, media, migrate_v0, pinlock, server, status, sync,
+                       verify, zipscan)
 from photokeep.adapters import folder, takeout
 from photokeep.cache import Cache
 from photokeep.events import LogCorrupt
@@ -297,6 +299,24 @@ def cmd_app(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pin(args: argparse.Namespace) -> int:
+    """Set the PIN that unlocks the viewer's Hidden album; also the way back from a forgotten one."""
+    try:
+        lib = open_library(args.copy)
+        pin = getpass.getpass("New PIN for Hidden: ")
+        if getpass.getpass("Again: ") != pin:
+            print("photokeep: the PINs differ; nothing changed", file=sys.stderr)
+            return 1
+        record = pinlock.new_pin(pin)
+        with locked(lib):
+            events.append(lib, [events.new_event(lib, "pin", **record)])
+    except (ValueError, LibraryError, OSError) as e:
+        print(f"photokeep: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps({"root": str(lib.root), "pin": True}) if args.json else "PIN set; sync carries it to the other copies")
+    return 0
+
+
 def _migrate_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("old", type=Path, help="the prototype library (the folder holding .library/)")
     _copy_arg(p)
@@ -371,6 +391,7 @@ COMMANDS["status"], ARGUMENTS["status"] = cmd_status, _copy_arg
 COMMANDS["cache"], ARGUMENTS["cache"] = cmd_cache, _cache_args
 COMMANDS["serve"], ARGUMENTS["serve"] = cmd_serve, _serve_args
 COMMANDS["app"], ARGUMENTS["app"] = cmd_app, _app_args
+COMMANDS["pin"], ARGUMENTS["pin"] = cmd_pin, _copy_arg
 COMMANDS["migrate-v0"], ARGUMENTS["migrate-v0"] = cmd_migrate_v0, _migrate_args
 
 

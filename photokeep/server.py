@@ -2,7 +2,8 @@
 forever and favorites as events in the copy's log, then moves the files the way sync would.
 
 Listens on 127.0.0.1 only. Write requests need the per-run token embedded in the page, so other
-websites open in the same browser cannot delete photos.
+websites open in the same browser cannot delete photos. Hidden items, their files and their actions are
+served only to a browser that unlocked them with the PIN (an HttpOnly cookie), never to the page alone.
 """
 import gzip
 import json
@@ -17,7 +18,7 @@ from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import quote
 
-from photokeep import events
+from photokeep import events, pinlock
 from photokeep.cache import Cache, regular
 from photokeep.fsops import apply_layout, inside, plan_layout, scan
 from photokeep.library import CopyBusy, Library, locked
@@ -78,10 +79,26 @@ class Viewer:
             self.cache.refresh(render=False)
             self.sizes = sizes
 
-    def items(self) -> list[dict]:
+    def items(self, hidden: bool) -> list[dict]:
         with self.lock:
             self.catch_up()
-            return self.cache.items_json()
+            return [i for i in self.cache.items_json() if hidden or not i["hi"]]
+
+    def is_hidden(self, item_id: str) -> bool:
+        with self.lock:
+            self.catch_up()
+            item = self.state.items.get(item_id)
+            return bool(item and item.hidden)
+
+    def pin(self) -> dict | None:
+        with self.lock:
+            self.catch_up()
+            return self.state.pin
+
+    def set_pin(self, record: dict) -> None:
+        with self.lock, locked(self.lib):
+            events.append(self.lib, [events.new_event(self.lib, "pin", **record)])
+            self.sizes = self._fold()  # a pin changes no index row
 
     def roles(self, item_id: str) -> dict[str, str] | None:
         """The item's paths by role (main, live), or None when the log shows no such item."""
@@ -173,7 +190,8 @@ class Handler(BaseHTTPRequestHandler):
         port = self.server.server_port
         return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
 
-    def send_bytes(self, body: bytes, ctype: str, status: int = 200, cache: bool = False) -> None:
+    def send_bytes(self, body: bytes, ctype: str, status: int = 200, cache: bool = False,
+                   cookie: str | None = None) -> None:
         if "gzip" in self.headers.get("Accept-Encoding", "") and len(body) > 2048 and not ctype.startswith("image"):
             body = gzip.compress(body, 5)
             self.send_response(status)
@@ -183,13 +201,33 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "max-age=31536000, immutable" if cache else "no-store")
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         self.end_headers()
         self.wfile.write(body)
 
-    def send_json(self, obj: object, status: int = 200) -> None:
-        self.send_bytes(json.dumps(obj, separators=(",", ":")).encode(), "application/json", status)
+    def send_json(self, obj: object, status: int = 200, cookie: str | None = None) -> None:
+        self.send_bytes(json.dumps(obj, separators=(",", ":")).encode(), "application/json", status, cookie=cookie)
 
-    def send_file(self, path: Path, ctype: str, download_name: str | None = None, cache: bool = False) -> None:
+    def session(self) -> str | None:
+        """The unlock token this browser's cookie carries, if any."""
+        # Read by hand: http.cookies drops every cookie when another local site's cookie is malformed.
+        for part in self.headers.get("Cookie", "").split(";"):
+            name, _, value = part.strip().partition("=")
+            if name == self.server.cookie:
+                return value
+        return None
+
+    def unlocked(self) -> bool:
+        return self.server.sessions.unlocked(self.session())
+
+    def unlock_cookie(self, token: str | None) -> str:
+        # No Max-Age: the browser forgets it when it closes; the server also forgets it after pinlock.IDLE.
+        value, end = (token, "") if token else ("", "; Max-Age=0")
+        return f"{self.server.cookie}={value}; HttpOnly; SameSite=Strict; Path=/{end}"
+
+    def send_file(self, path: Path, ctype: str, download_name: str | None = None, cache: bool | None = False) -> None:
+        """cache: True keeps it for a year, False makes the browser revalidate, None keeps it off its disk."""
         # Opened before any header goes out, so a missing or unreadable file still gets a clean answer.
         try:
             f = open(path, "rb") if path.is_file() else None
@@ -200,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         with f:
             self._send_open_file(f, ctype, download_name, cache)
 
-    def _send_open_file(self, f: BinaryIO, ctype: str, download_name: str | None, cache: bool) -> None:
+    def _send_open_file(self, f: BinaryIO, ctype: str, download_name: str | None, cache: bool | None) -> None:
         size = os.fstat(f.fileno()).st_size
         start, end, status = 0, size - 1, 200
         rng = self.headers.get("Range", "")
@@ -225,7 +263,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if download_name:
             self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(download_name)}")
-        self.send_header("Cache-Control", "max-age=31536000, immutable" if cache else "no-cache")
+        self.send_header("Cache-Control", {True: "max-age=31536000, immutable", False: "no-cache", None: "no-store"}[cache])
         self.end_headers()
         try:
             f.seek(start)
@@ -267,7 +305,9 @@ class Handler(BaseHTTPRequestHandler):
         if path in STATIC:
             return self.send_bytes((UI / path[1:]).read_bytes(), STATIC[path])
         if path == "/api/items":
-            return self.send_json({"items": viewer.items(), "root": str(viewer.lib.root)})
+            unlocked = self.unlocked()
+            return self.send_json({"items": viewer.items(unlocked), "root": str(viewer.lib.root),
+                                   "hidden": {"pin": viewer.pin() is not None, "unlocked": unlocked}})
         kind, _, item_id = path[1:].partition("/")
         if kind not in MEDIA:
             return self.send_json({"error": "not found"}, 404)
@@ -278,20 +318,24 @@ class Handler(BaseHTTPRequestHandler):
     def media(self, kind: str, item_id: str) -> None:
         viewer = self.server.viewer
         roles = viewer.roles(item_id)
-        if roles is None:
+        hidden = viewer.is_hidden(item_id)
+        if roles is None or (hidden and not self.unlocked()):
             return self.send_json({"error": "not found"}, 404)
         thumb, preview = viewer.cache.thumb_path(item_id), viewer.cache.preview_path(item_id)
-        # cache/ is not checked like the library's files, so a symlink planted there is never followed
+        # cache/ is not checked like the library's files, so a symlink planted there is never followed.
+        # A hidden item's files are never stored by the browser.
+        keep = None if hidden else True
         if kind == "t":
             if not regular(thumb):
                 return self.send_json({"error": "not rendered"}, 404)
-            return self.send_file(thumb, "image/jpeg", cache=True)
+            return self.send_file(thumb, "image/jpeg", cache=keep)
         if kind == "p" and regular(preview):
-            return self.send_file(preview, "image/jpeg", cache=True)
+            return self.send_file(preview, "image/jpeg", cache=keep)
         path = viewer.file(roles.get("live" if kind == "l" else "main"))
         if path is None:
             return self.send_json({"error": "not found"}, 404)
-        self.send_file(path, _content_type(path, kind), download_name=path.name if kind == "o" else None)
+        self.send_file(path, _content_type(path, kind), download_name=path.name if kind == "o" else None,
+                       cache=None if hidden else False)
 
     def body(self) -> bytes:
         try:
@@ -306,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.body()  # read first, so the connection stays usable whatever the answer
         if not secrets.compare_digest(self.headers.get("X-Token", "").encode(), self.server.token.encode()):
             return self.send_json({"error": "forbidden"}, 403)
+        if self.path in ("/api/unlock", "/api/pin", "/api/lock"):
+            return self.hidden_lock(self.path, _object(raw))
         if self.path == "/api/open":
             return self.open(_object(raw))
         action = ACTIONS.get(self.path)
@@ -317,13 +363,45 @@ class Handler(BaseHTTPRequestHandler):
             raise BadRequest("ids must be a list of item ids")
         if not isinstance(value, bool):
             raise BadRequest("value must be true or false")
-        self.send_json(self.server.viewer.write(action, ids, value))
+        unlocked = self.unlocked()
+        if not unlocked and any(self.server.viewer.is_hidden(i) for i in ids):
+            return self.send_json({"error": "not found"}, 404)
+        res = self.server.viewer.write(action, ids, value)
+        if not unlocked:  # a move can touch a hidden item's row; locked, neither its row nor its id is sent
+            res["items"] = [r for r in res["items"] if not r["hi"]]
+            res["gone"] = [i for i in res["gone"] if not self.server.viewer.is_hidden(i)]
+        self.send_json(res)
+
+    def hidden_lock(self, path: str, body: dict) -> None:
+        """Unlock Hidden with the PIN, set or change the PIN, or lock it again."""
+        sessions, viewer = self.server.sessions, self.server.viewer
+        if path == "/api/lock":
+            sessions.close(self.session())
+            return self.send_json({"ok": True}, cookie=self.unlock_cookie(None))
+        pin, record = body.get("pin"), viewer.pin()
+        if not isinstance(pin, str):
+            raise BadRequest("pin must be text")
+        try:
+            # Changing a PIN needs the current one; the first PIN needs nothing.
+            proof = body.get("current") if path == "/api/pin" else pin
+            if record and not (isinstance(proof, str) and sessions.check(proof, record)):
+                return self.send_json({"error": "wrong PIN"}, 403)
+        except pinlock.Paused as e:
+            return self.send_json({"error": str(e)}, 429)
+        if path == "/api/pin":
+            try:
+                viewer.set_pin(pinlock.new_pin(pin))
+            except ValueError as e:
+                raise BadRequest(str(e)) from None
+        elif not record:
+            return self.send_json({"error": "no PIN is set"}, 409)
+        self.send_json({"ok": True}, cookie=self.unlock_cookie(sessions.open()))
 
     def open(self, body: dict) -> None:
         item_id, viewer = body.get("id"), self.server.viewer
         if not valid_id(item_id):
             raise BadRequest("not an item id")
-        roles = viewer.roles(item_id) or {}
+        roles = {} if viewer.is_hidden(item_id) and not self.unlocked() else viewer.roles(item_id) or {}
         path = viewer.file(roles["live"] if body.get("live") is True and "live" in roles else roles.get("main"))
         if path is None:
             return self.send_json({"error": "not found"}, 404)
@@ -341,6 +419,8 @@ class ViewerServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", port), Handler)
         self.viewer = viewer
         self.token = secrets.token_urlsafe(24)
+        self.sessions = pinlock.Sessions()
+        self.cookie = f"photokeep_unlock_{self.server_port}"  # cookies ignore ports; two viewers must not clash
 
 
 def make_server(lib: Library, port: int) -> ViewerServer:

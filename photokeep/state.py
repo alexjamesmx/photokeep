@@ -32,6 +32,7 @@ class State:
     copies: dict[str, str] = field(default_factory=dict)
     tombstones: dict[str, str] = field(default_factory=dict)
     fingerprints: dict[tuple, set[str]] = field(default_factory=dict)
+    pin: dict[str, str] | None = None  # the latest `pin` event's salt, hash and kdf
 
     def apply(self, e: dict) -> None:
         # Events arrive in (ts, copy, id) order; every fold rule lives in this method.
@@ -65,6 +66,8 @@ class State:
                 item.albums.add((e["kind"], e["album"]))
             case "album.remove" if item:
                 item.albums.discard((e["kind"], e["album"]))
+            case "pin":
+                self.pin = {k: e[k] for k in ("salt", "hash", "kdf")}
             case "album.rename":
                 for it in self.items.values():
                     if (e["kind"], e["album"]) in it.albums:

@@ -69,3 +69,5 @@ Files go first and the log last, so an interrupted import is finished by running
 4. moves the files, as sync would.
 
 Index before files, so a failed move leaves the index right and a retry finishes the move. The viewer never touches another copy; the change reaches it at the next sync.
+
+Hidden items, their files and their actions are served only to a browser that unlocked them with the PIN: the server keeps an HttpOnly cookie session that ends after 5 idle minutes, when the page leaves Hidden or closes, and pauses tries after 5 wrong PINs. This guards the screen, not the disk: the files are not encrypted.
