@@ -9,13 +9,32 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-from photokeep import (__version__, appcopy, events, importer, media, migrate_v0, pinlock, server, status, sync,
-                       verify, zipscan)
+from photokeep import (
+    __version__,
+    appcopy,
+    events,
+    importer,
+    media,
+    migrate_v0,
+    pinlock,
+    server,
+    status,
+    sync,
+    verify,
+    zipscan,
+)
 from photokeep.adapters import folder, takeout
 from photokeep.cache import Cache
-from photokeep.events import LogCorrupt
-from photokeep.fsops import CopyError
-from photokeep.library import LibraryError, init_copy, init_library, locked, open_library
+from photokeep.events import LogCorrupt, read_all
+from photokeep.fsops import CopyError, apply_layout, plan_layout, scan
+from photokeep.library import (
+    LibraryError,
+    init_copy,
+    init_library,
+    locked,
+    open_library,
+)
+from photokeep.state import fold
 
 # Subcommand handlers by name; build_parser gives each its subparser, with the docstring as help.
 COMMANDS: dict[str, Callable[[argparse.Namespace], int]] = {}
@@ -299,6 +318,40 @@ def cmd_app(args: argparse.Namespace) -> int:
     return 0
 
 
+def _date_args(p: argparse.ArgumentParser) -> None:
+    _copy_arg(p)
+    p.add_argument("taken", help="local wall clock, YYYY-MM-DDTHH:MM:SS")
+    p.add_argument("items", nargs="+", help="item ids")
+    p.add_argument("--estimated", action="store_true", help="mark the date as an estimate")
+
+
+def cmd_date(args: argparse.Namespace) -> int:
+    """Set the date of items whose files carry none or a wrong one; files move to that month's folder."""
+    try:
+        lib = open_library(args.copy)
+        with locked(lib):
+            known = fold(read_all(lib)).items
+            unknown = [i for i in args.items if i not in known]
+            if unknown:
+                print(f"photokeep: not an item of this copy: {unknown[0]}", file=sys.stderr)
+                return 1
+            changes = [events.new_event(lib, "date", item=i, taken=args.taken, estimated=args.estimated)
+                       for i in dict.fromkeys(args.items)]
+            if not all(events.valid(e) for e in changes):
+                print(f"photokeep: not a date: {args.taken} (use YYYY-MM-DDTHH:MM:SS)", file=sys.stderr)
+                return 1
+            events.append(lib, changes)
+            state = fold(read_all(lib))
+            failed = apply_layout(lib, plan_layout(lib, state, scan(lib)))
+        Cache(lib).refresh_items(set(args.items))
+    except (LibraryError, OSError, sqlite3.Error) as e:
+        print(f"photokeep: {e}", file=sys.stderr)
+        return 1
+    print(json.dumps({"dated": len(changes), "failed": failed}) if args.json
+          else f"{len(changes)} items dated {args.taken}" + (f"; {len(failed)} files could not move" if failed else ""))
+    return 2 if failed else 0
+
+
 def cmd_pin(args: argparse.Namespace) -> int:
     """Set the PIN that unlocks the viewer's Hidden album; also the way back from a forgotten one."""
     try:
@@ -392,6 +445,7 @@ COMMANDS["cache"], ARGUMENTS["cache"] = cmd_cache, _cache_args
 COMMANDS["serve"], ARGUMENTS["serve"] = cmd_serve, _serve_args
 COMMANDS["app"], ARGUMENTS["app"] = cmd_app, _app_args
 COMMANDS["pin"], ARGUMENTS["pin"] = cmd_pin, _copy_arg
+COMMANDS["date"], ARGUMENTS["date"] = cmd_date, _date_args
 COMMANDS["migrate-v0"], ARGUMENTS["migrate-v0"] = cmd_migrate_v0, _migrate_args
 
 

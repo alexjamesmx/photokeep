@@ -116,3 +116,30 @@ def test_import_that_cannot_move_a_file_into_place_is_a_one_line_error(lib, tmp_
     assert main(["import", "takeout", str(_takeout(tmp_path / "t.zip")), "--into", str(lib.root)]) == 1
     last = capsys.readouterr().err.splitlines()[-1]  # progress lines come before it
     assert last.startswith("photokeep: ") and str(error) in last
+
+
+def test_date_sets_an_estimated_date_and_moves_the_file(lib, capsys):
+    from photokeep.cache import Cache
+    from photokeep.events import read_all
+    from photokeep.paths import assign
+    from photokeep.state import fold
+    from tests.helpers import add_item
+    item = add_item(lib, b"undated bytes", name="a.jpg")
+    assert main(["date", str(lib.root), "2024-10-12T11:43:41", item, "--estimated"]) == 0
+    state = fold(read_all(lib))
+    assert state.items[item].taken == ("2024-10-12T11:43:41", True)
+    rel = assign(state)[item]["main"]
+    assert rel.startswith("originals/2024/10/") and (lib.root / rel).exists()
+    row = Cache(lib).item_json(item)
+    assert (row["t"], row["ds"]) == ("2024-10-12T11:43:41", "estimated")
+
+
+@pytest.mark.parametrize("taken", ["2024-13-01T00:00:00", "yesterday", "2024-10-12 11:43:41", "0999-01-01T00:00:00"])
+def test_date_refuses_what_is_not_a_date(lib, taken):
+    from tests.helpers import add_item
+    item = add_item(lib, b"undated bytes", name="a.jpg")
+    assert main(["date", str(lib.root), taken, item]) == 1
+
+
+def test_date_refuses_an_unknown_item(lib):
+    assert main(["date", str(lib.root), "2024-10-12T11:43:41", "0" * 64]) == 1

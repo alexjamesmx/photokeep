@@ -153,6 +153,8 @@ def _row(item: Item, main_path: str, sources: _Sources) -> dict:
     src = _source(sources, item, main["sha256"])
     clip = _source(sources, item, live["sha256"]) if live else _UNKNOWN
     meta = derive(src.exif, src.provider, main["name"], src.mtime or _str(main.get("mtime")))
+    if item.taken:  # a date the owner set wins over anything the files say
+        meta |= {"taken": item.taken[0], "tz": None, "date_src": "estimated" if item.taken[1] else "set"}
     rel = PurePosixPath(main_path)
     # exiftool -j writes numeric-looking text (a Model of "5") as a JSON number
     cam = " ".join(str(x) for x in (meta["make"], meta["model"]) if x) or None

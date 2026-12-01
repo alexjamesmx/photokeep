@@ -20,13 +20,15 @@ _FIELDS: dict[str, tuple[str, ...]] = {
     **dict.fromkeys(("favorite", "unfavorite", "hide", "unhide", "trash", "restore", "purge", "readmit"), ("item",)),
     **dict.fromkeys(("album.add", "album.remove"), ("item", "kind", "album")),
     "album.rename": ("kind", "album", "to"),
-    "pin": ("salt", "hash", "kdf"),  # the Hidden album's PIN: a salted hash, never the PIN
+    "pin": ("salt", "hash", "kdf"),
+    "date": ("item", "taken"),  # a date set by the owner, for an item whose files carry none or a wrong one  # the Hidden album's PIN: a salted hash, never the PIN
 }
 OPS = frozenset(_FIELDS)
 _KEYS = ("ts", "copy", "id", "op")  # every reader sorts and folds by these
 _FILE_KEYS = ("role", "name", "sha256")
 _LINKS = ("version_of", "edit_of")  # optional ids of the item an import is another version, or an edit, of
 _ID = re.compile(r"[0-9a-f]{64}")
+_TAKEN = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d")  # local wall clock, as the viewer shows dates
 _CHUNK = 8192
 
 
@@ -136,11 +138,29 @@ def _valid_import(e: dict) -> bool:
             and all(e.get(k) is None or isinstance(e[k], str) and _ID.fullmatch(e[k]) is not None for k in _LINKS))
 
 
+def _real_date(taken: str) -> bool:
+    if _TAKEN.fullmatch(taken) is None:
+        return False
+    try:
+        return datetime.fromisoformat(taken).year >= 1800
+    except ValueError:
+        return False
+
+
+def valid(e: dict) -> bool:
+    """Whether every reader would accept this event's fields; check before appending input from a person."""
+    return _valid_fields(e)
+
+
 def _valid_fields(e: dict) -> bool:
     # fold looks up every event's item, known op or not, so it must be hashable
     if "item" in e and not isinstance(e["item"], str):
         return False
-    return _strings(e, _FIELDS.get(e["op"], ())) and (e["op"] != "import" or _valid_import(e))
+    if not _strings(e, _FIELDS.get(e["op"], ())):
+        return False
+    if e["op"] == "date":
+        return _real_date(e["taken"]) and isinstance(e.get("estimated", False), bool)
+    return e["op"] != "import" or _valid_import(e)
 
 
 def parse_log(raw: bytes, name: str) -> list[dict]:

@@ -715,7 +715,8 @@ function fallback(it) {
 }
 function infoPanel(it) {
   const row = (ico, t, d) => h('div', { class: 'irow' }, icon(ico), h('div', {}, h('div', { class: 't' }, t), d ? h('div', { class: 'd' }, d) : null));
-  const srcNote = { exif: 'from the camera', provider: 'from the photo service (no camera date in the file)' }[it.ds] || '';
+  const srcNote = { exif: 'from the camera', provider: 'from the photo service (no camera date in the file)',
+    estimated: 'estimated from the photos around it', set: 'set by you' }[it.ds] || '';
   const mp = dims(it) && Number.isFinite(it.w * it.h) ? `${(it.w * it.h / 1e6).toFixed(1)} MP · ${dims(it)}` : '';
   const codec = { hvc1: 'HEVC', avc1: 'H.264' }[it.c] || it.c;
   const kind = it.k === 'v' ? ['Video', fmtDur(it.d), codec].filter(Boolean).join(' · ')

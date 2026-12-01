@@ -53,6 +53,7 @@ Common keys: `v` (1), `id` (uuid4 hex), `ts` (UTC, as above), `copy` (author's c
 | `purge` | `item`, optional `name` |
 | `album.add`, `album.remove` | `item`, `album`, `kind` (`album` or `memory`) |
 | `album.rename` | `album`, `to`, `kind` |
+| `date` | `item`, `taken` (local `YYYY-MM-DDTHH:MM:SS`), optional `estimated` (bool): a date the owner set; it wins over the files' dates and moves the item to that month's folder; the latest one counts |
 | `pin` | `salt`, `hash`, `kdf`: the Hidden album's PIN as a salted scrypt hash (`kdf` is `scrypt:16384:8:1`); the latest one counts |
 
 ### Fold rules

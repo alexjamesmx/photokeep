@@ -24,6 +24,7 @@ class Item:
     hidden: bool = False
     albums: set[tuple[str, str]] = field(default_factory=set)
     trash_reason: str | None = None
+    taken: tuple[str, bool] | None = None  # from a `date` event: wall clock, and whether it is an estimate
 
 
 @dataclass
@@ -66,6 +67,9 @@ class State:
                 item.albums.add((e["kind"], e["album"]))
             case "album.remove" if item:
                 item.albums.discard((e["kind"], e["album"]))
+            case "date" if item:
+                item.taken = (e["taken"], bool(e.get("estimated")))
+                item.folder = f"{e['taken'][:4]}/{e['taken'][5:7]}"  # events.py checked it is a real date
             case "pin":
                 self.pin = {k: e[k] for k in ("salt", "hash", "kdf")}
             case "album.rename":
