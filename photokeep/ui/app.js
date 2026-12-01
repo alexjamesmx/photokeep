@@ -133,15 +133,21 @@ const TYPES = [['all', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['live'
 const typeOk = (it, t) => t === 'all' || (t === 'photo' ? it.k === 'p' && !it.sc : t === 'video' ? it.k === 'v' : t === 'live' ? it.lv : it.sc);
 
 const visible = it => !it.tr && !it.hi;
+// A date guessed from nearby photos or a file's modified time can be months off: such items get their
+// own view instead of landing at a wrong place in the timelines.
+const inexact = it => !it.t || it.ds === 'estimated' || it.ds === 'mtime';
+const dated = it => visible(it) && !inexact(it);
 // Clean-up suggestions skip favorites and screenshots: those are kept on purpose.
 const reviewable = it => visible(it) && it.k === 'p' && !it.sc && !it.f;
 
 const VIEWS = {
-  all: { label: 'Photos', icon: 'photos', sec: 'Library', f: visible },
+  all: { label: 'Photos', icon: 'photos', sec: 'Library', f: dated },
   fav: { label: 'Favorites', icon: 'star', sec: 'Library', f: it => !it.tr && it.f },
-  videos: { label: 'Videos', icon: 'play', sec: 'Library', f: it => visible(it) && it.k === 'v', types: false },
-  live: { label: 'Live Photos', icon: 'live', sec: 'Library', f: it => visible(it) && it.lv, types: false },
-  shots: { label: 'Screenshots', icon: 'phone', sec: 'Library', f: it => visible(it) && it.sc, types: false },
+  videos: { label: 'Videos', icon: 'play', sec: 'Library', f: it => dated(it) && it.k === 'v', types: false },
+  live: { label: 'Live Photos', icon: 'live', sec: 'Library', f: it => dated(it) && it.lv, types: false },
+  shots: { label: 'Screenshots', icon: 'phone', sec: 'Library', f: it => dated(it) && it.sc, types: false },
+  nodate: { label: 'No exact date', icon: 'calendar', sec: 'Library', f: it => visible(it) && inexact(it),
+            note: 'Dates here are guesses, from nearby photos or the file’s modified time' },
   similar: { label: 'Similar photos', icon: 'layers', sec: 'Clean up', f: it => visible(it) && it.g && (S.groups.get(it.g) || 0) > 1 },
   blurry: { label: 'Blurry', icon: 'blur', sec: 'Clean up', f: it => reviewable(it) && it.sh != null && it.sh <= S.thr.blur, sort: 'sharp-asc' },
   dark: { label: 'Too dark', icon: 'moon', sec: 'Clean up', f: it => reviewable(it) && it.br != null && it.br <= S.thr.dark, sort: 'bright-asc' },
@@ -281,7 +287,8 @@ function renderHead() {
   const v = viewDef(S.view);
   const head = $('#viewhead');
   const size = S.list.reduce((s, it) => s + it.s, 0);
-  const sub = v.special ? 'Where your space goes, and what you could free' : `${plural(S.list.length, 'item')} · ${fmtSize(size)}`;
+  const sub = v.special ? 'Where your space goes, and what you could free'
+    : [plural(S.list.length, 'item'), fmtSize(size), v.note].filter(Boolean).join(' · ');
   const ctl = h('div', { class: 'ctl' });
   const slider = (label, min, max, step, val, set, fmt) => {
     const out = h('b', {}, fmt(val));
@@ -716,7 +723,7 @@ function fallback(it) {
 function infoPanel(it) {
   const row = (ico, t, d) => h('div', { class: 'irow' }, icon(ico), h('div', {}, h('div', { class: 't' }, t), d ? h('div', { class: 'd' }, d) : null));
   const srcNote = { exif: 'from the camera', provider: 'from the photo service (no camera date in the file)',
-    estimated: 'estimated from the photos around it', set: 'set by you' }[it.ds] || '';
+    estimated: 'estimated from the photos around it', set: 'set by you', mtime: 'from the file’s modified time, may be off' }[it.ds] || '';
   const mp = dims(it) && Number.isFinite(it.w * it.h) ? `${(it.w * it.h / 1e6).toFixed(1)} MP · ${dims(it)}` : '';
   const codec = { hvc1: 'HEVC', avc1: 'H.264' }[it.c] || it.c;
   const kind = it.k === 'v' ? ['Video', fmtDur(it.d), codec].filter(Boolean).join(' · ')
