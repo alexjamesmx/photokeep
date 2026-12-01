@@ -70,7 +70,8 @@ def test_provider_record_has_the_shared_keys():
         "favorite": False, "hidden": False, "albums": ["Trip"], "memories": [], "raw": {"x": 1}}
 
 
-@pytest.mark.parametrize("name", ["IMG 2024-01-04 11.34.56.jpg", "2024-01-04_11.34.56.jpg", "20240104_113456.jpg"])
+@pytest.mark.parametrize("name", ["IMG 2024-01-04 11.34.56.jpg", "2024-01-04_11.34.56.jpg", "20240104_113456.jpg",
+                                  "00000020-PHOTO-2024-01-04-11-34-56.jpg", "00000163-VIDEO-2024-01-04-11-34-56.mp4"])
 def test_filename_pattern(name):
     m = derive({}, None, name, None)
     assert (m["taken"], m["tz"], m["date_src"]) == ("2024-01-04T11:34:56", None, "filename")

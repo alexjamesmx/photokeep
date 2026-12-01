@@ -6,7 +6,11 @@ from datetime import datetime, timezone
 from pathlib import PurePath
 
 DATE_RE = re.compile(r"(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)(?:\.\d+)?\s*([+-]\d\d:?\d\d|Z)?")
-NAME_RE = re.compile(r"(?<!\d)(\d{4})-(\d\d)-(\d\d)[ _](\d\d)\.(\d\d)\.(\d\d)(?!\d)|(?<!\d)(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(?!\d)")
+# Dates in file names: camera apps ("2024-01-04 11.34.56", "20240104_113456") and WhatsApp chat exports
+# ("00000020-PHOTO-2024-01-04-11-34-56.jpg", the local time the photo was sent).
+NAME_RE = re.compile(r"(?<!\d)(\d{4})-(\d\d)-(\d\d)[ _](\d\d)\.(\d\d)\.(\d\d)(?!\d)"
+                     r"|(?<!\d)(\d{4})(\d\d)(\d\d)_(\d\d)(\d\d)(\d\d)(?!\d)"
+                     r"|(?<!\d)(\d{4})-(\d\d)-(\d\d)-(\d\d)-(\d\d)-(\d\d)(?!\d)")
 VIDEO_EXTS = {".mov", ".mp4"}
 
 
