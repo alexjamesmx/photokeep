@@ -57,6 +57,15 @@ Numbered steps to follow verbatim.
 
 Design: [docs/architecture.md](docs/architecture.md). Decisions: [docs/decisions/](docs/decisions/0001-folders-and-logs.md).
 
+## Environment
+
+- Nothing is installed system-wide for this project. Never use npm, npx, pip, sudo or a system package manager here.
+- `mise.toml` pins uv (0.13.9) and `.python-version` pins Python (3.14), which uv downloads itself, so the project does not use the system Python. Run commands in a shell where mise is active, or as `mise exec -- <command>`.
+- Python: uv only (`uv sync`, `uv run`). The environment is `.venv/` here.
+- A one-off tool is a dev dependency or a pinned run: `uvx pkg==x.y.z`. Never "latest".
+- The pin is for development. `pyproject.toml` allows Python 3.11 and up, and CI runs 3.11 and 3.15 on Linux and macOS, so code must not need anything newer than 3.11.
+- `exiftool` is the one program outside this setup: `import` finds it on `PATH` (`staging.py`), the import tests skip without it, CI installs it with the runner's package manager, and `mise.toml` does not pin it. If it is missing, tell the owner instead of installing it.
+
 ## Development
 
 `uv sync`, then `uv run pytest -q` and `uv run mypy photokeep`; CI runs both. Any change under `photokeep/` bumps `__version__` in `photokeep/__init__.py` (the patch number at least), the only place the version lives: sync moves an `app/` only onto a lower version, so an unbumped change never reaches the copies. The suite builds synthetic fixtures; there are no real photos. Core modules use only the standard library; `media.py` imports Pillow and numpy lazily (extra `media`).
@@ -98,3 +107,14 @@ Module map (`photokeep/`):
 - **An event op.** Add its required string fields to `_FIELDS` in `events.py`, its fold rule to `State.apply` in `state.py`, a row in the op table of `docs/library-format.md`, and tests. Older readers keep unknown ops and ignore them, so the format stays compatible. If the viewer writes it, add its route to `ACTIONS` in `server.py` and its event to `Viewer._change` in `viewer.py`.
 - **An importer adapter.** Add `adapters/<name>.py` with `list(sources: Sequence[Path]) -> (list[Candidate], list[SourceFile])` and register it in `ADAPTERS` in `cli.py`; the name is lower-case letters and digits. A `Candidate` (from `importer`) is one media file: `source_path` (relative, unique, `/`-separated, never `..`), `read` (opens the bytes, streamed), `size`, `mtime` (UTC ISO or None), `name` (the name the item keeps), `provider` (a `metadata.provider_record`, `{}` for none), and optionally `albums`, `trashed`, `favorite`, `live_of` (the photo's source path, for a Live clip), `edit_of` (the original's source path) and `note` (a reason the owner should look, listed in `problems`). A `SourceFile` is a provider file kept verbatim under `sources/<import-id>/`. List every file; never read a whole media file into memory. Call `importer.run(lib, name, candidates, source_files, dry_run, now, progress, roots=<source paths>)`: it hashes, reads EXIF, skips what the library deleted, records other sources of bytes it holds, writes the manifest, files and `import` events, and refuses a source that overlaps the copy. If the provider's files carry display metadata, put a reader `read(source_dir) -> {source_path: record}` in `providers/<name>.py` that builds records with the same code the adapter used, and register it in `PROVIDERS` in `cache.py`. Test with generated files, never real photos.
 - **A UI view.** Add it in `photokeep/ui/` (the page loads `/api/items`; writes are POSTs to the `ACTIONS` routes with the page token). Keep the viewer read-only except through events.
+
+## Open work
+
+From the owner's session notes of 2026-11-27 (v0.3.1). Check each against the code before relying on it.
+
+- Not built yet: import from an iPhone over USB, a `readmit` command, and case-insensitive staging, which has to come before any import run on macOS or onto an exFAT drive.
+- A phone is a consumer: it never changes the archive's history.
+- Inside a copy, OS junk is skipped only in `originals/` and `trash/` (`fsops.py`). A `._*.jsonl` in `log/` is read as a log (`events.read_all`, `sync._compare`), and an entry in `sources/` that is not an import folder counts as a conflict (`sync_sources._source_tree`), so macOS `._*` and `.DS_Store` files there get in the way of a sync.
+- A viewer write took about 1 s on a library of 15,000 items.
+- Clock skew between copies is not handled: copies need a roughly correct clock, and a far-future timestamp wins until later events outrank it ([decision 0001](docs/decisions/0001-folders-and-logs.md)).
+- Commits in this repo use a GitHub noreply address. It is set in the owner's clone only (`git config --local user.email`), so check it in any other clone; never commit with a personal email.
